@@ -10,22 +10,42 @@
 
 void print_usage(const char *prog_name)
 {
-    printf("Usage: %s -i <interface>\n", prog_name);
+    printf("Usage: %s -i <interface> [OPTIONS]\n", prog_name);
+    printf("Options:\n");
+    printf("  -i <interface>  Network interface to capture on (required)\n");
+    printf("  -x              Enable hex dump output (summary + hex)\n");
+    printf("  -p on|off       Enable or disable promiscuous mode (default: on)\n");
+    printf("  --ipv6          Enable detailed IPv6 parsing\n");
 }
-
-// main orchestrates argument parsing and the capture loop using helpers
 
 int main(int argc, char *argv[])
 {
     char *interface = NULL;
     int opt;
+    int hex_output = 0;
+    int promisc = 1;
 
-    while ((opt = getopt(argc, argv, "i:")) != -1)
+    while ((opt = getopt(argc, argv, "i:xp:")) != -1)
     {
         switch (opt)
         {
         case 'i':
             interface = optarg;
+            break;
+        case 'x':
+            hex_output = 1;
+            break;
+        case 'p':
+            if (strcmp(optarg, "on") == 0)
+                promisc = 1;
+            else if (strcmp(optarg, "off") == 0)
+                promisc = 0;
+            else
+            {
+                fprintf(stderr, "Invalid value for -p: %s (use 'on' or 'off')\n", optarg);
+                print_usage(argv[0]);
+                exit(1);
+            }
             break;
         default:
             print_usage(argv[0]);
@@ -39,7 +59,8 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    int bpf_fd = bpf_open_and_bind(interface);
+    struct timeval rto = {.tv_sec = 1, .tv_usec = 0};
+    int bpf_fd = bpf_open_and_bind(interface, promisc, 1, 1, &rto);
     if (bpf_fd < 0)
     {
         perror("bpf_open_and_bind");
@@ -60,7 +81,12 @@ int main(int argc, char *argv[])
         fprintf(stderr, "malloc failed for BPF buffer of size %u\n", bpf_buf_len);
         exit(1);
     }
-    printf("Sniffing on interface %s... (buffer %u bytes)\n", interface, bpf_buf_len);
+    printf("Sniffing on interface %s... (buffer %u bytes, promisc=%s, hex=%s)\n",
+           interface, bpf_buf_len,
+           promisc ? "on" : "off",
+           hex_output ? "on" : "off");
+
+    void (*callback)(const u_char *, int) = hex_output ? print_packet_both : print_packet_summary;
 
     while (1)
     {
@@ -74,7 +100,7 @@ int main(int argc, char *argv[])
         if (length == 0)
             continue;
 
-        bpf_process_buffer(buffer, length, print_packet_summary);
+        bpf_process_buffer(buffer, length, callback);
     }
 
     close(bpf_fd);
